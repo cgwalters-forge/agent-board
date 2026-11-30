@@ -32,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
       # Pinned as in the lint job.
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: just@1.58.0
       # Format, clippy and tests, as agents run them before handing back.
@@ -91,7 +91,7 @@ jobs:
           persist-credentials: false
       # Pinned as the shared lint action pins it when this was written;
       # Dependabot updates this copy separately.
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: just@1.58.0
       - run: just lint
