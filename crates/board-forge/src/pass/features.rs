@@ -188,7 +188,11 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
             poll::POLL_OPTIONS.contains(&name.as_str()),
             "unknown PR option {name}"
         );
-        if default == false && !matches!(name.as_str(), "directionFirst" | "recoverAutoMergeQueue")
+        if default == false
+            && !matches!(
+                name.as_str(),
+                "directionFirst" | "recoverAutoMergeQueue" | "baseFailures"
+            )
         {
             catalog.insert(format!("pr.{name}"), Bool);
         }
@@ -235,7 +239,11 @@ pub(super) fn classify(source: &Value) -> Result<Off> {
         off.legacy.classify(source, name, activation);
     }
     if !forgejo {
-        for name in ["holds.memoEpicActivity", "pr.recoverAutoMergeQueue"] {
+        for name in [
+            "holds.memoEpicActivity",
+            "pr.recoverAutoMergeQueue",
+            "pr.baseFailures",
+        ] {
             off.display_only.classify(source, name.to_owned(), Bool);
         }
     }

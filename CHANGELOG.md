@@ -11,6 +11,11 @@ lists what v1.0 waits on and what a caller may rely on.
 The first release will be v1.0.0, once every gate in docs/release.md is met.
 Since the workspace started at 0.1.0 it has gained:
 
+- With `pr.baseFailures`, a pull request whose failed checks all fail as the
+  same checks at the tip of its base branch waits, logging `pre-existing failure
+  on base: CHECK (BASE RUN)`, instead of taking a fix round or a stop
+  (agent-board#1312).
+
 - With `pr.agentRecovery`, a draft still checkpointed at its continuation cap
   goes to re-planning triage rather than getting a fresh continuation budget.
   Prior rounds still count toward the checkpoint cap after a recovery grant
