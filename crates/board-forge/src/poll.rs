@@ -261,17 +261,11 @@ const REVIEW_RUN_READS: u64 = 10;
 const REVIEW_RERUN: &str = "review rerun";
 /// The step that starts the review job for a head ([`Pass::review_start`]).
 const REVIEW: &str = "review";
-/// The task of an ordinary dispatched review ([`Pass::review_start`]).
-pub(crate) const REVIEW_TASK: &str =
-    "Review the pinned pull request head using the base-owned review task and bounds.";
 /// How a stop comment's text starts, before its reason ([`Pass::stop`]).
 pub(crate) const STOPPED: &str = "The poll stopped following this pull request: ";
 /// How the reason of a stop on a review run that ended with no review starts
 /// ([`Pass::review_rerun_of`]).
 pub(crate) const REVIEW_RUN_ENDED: &str = "the review job's run ";
-/// What follows the round's name in the reason of a stop on a round whose run
-/// ended and pushed nothing ([`started`]).
-pub(crate) const ROUND_BLOCKED: &str = " is blocked: its run ";
 /// The review job's runs the pass started, read newest first since the start
 /// of the previous day (UTC), one page: a head with none of them is due one.
 const REVIEW_DISPATCH_READS: u64 = 100;
@@ -3919,38 +3913,6 @@ impl Marker {
         stop == self.reset()
     }
 
-    /// Fix round `round` on `head`, started from this stop by the
-    /// supervisor's `retry_fix`. Unlike [`Self::reset`] it keeps the stop's
-    /// counts, so the round counts against `fixRounds`, and once the hold
-    /// comes off the pass follows its run as one of its own.
-    pub(crate) fn retried(&self, round: u64, head: &str, at: String, pool: &str) -> Marker {
-        Marker {
-            id: None,
-            rounds: round,
-            diagnosed: false,
-            sha: Some(head.to_owned()),
-            run: None,
-            at: Some(at),
-            stopped: false,
-            missing_data_run: None,
-            pool: Some(pool.to_owned()),
-            continuing: false,
-            raising: false,
-            comments: Vec::new(),
-            pending: Vec::new(),
-            answering: false,
-            rebasing: false,
-            review_head: None,
-            review_at: None,
-            ..self.clone()
-        }
-    }
-
-    /// The marker comment's body, as the pass writes it.
-    pub(crate) fn body(&self, text: &str, footer: &Footer) -> String {
-        marker_body(&self.state(), text, footer)
-    }
-
     /// The round of the run the marker names, as a decision line says it.
     fn round_name(&self) -> String {
         if self.continuing {
@@ -5245,7 +5207,7 @@ fn started(
             return step(
                 "needs-human",
                 format!(
-                    "{round}{ROUND_BLOCKED}{url} ended ({conclusion}){again} and pushed no new head for {} ({why}){charged}",
+                    "{round} is blocked: its run {url} ended ({conclusion}){again} and pushed no new head for {} ({why}){charged}",
                     short(head)
                 ),
             )
@@ -8959,10 +8921,17 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
                 ));
             }
         };
+        // After a reset, the counts start again as decide read them, and
+        // the reservation, no stop, keeps a released stop's review request
+        // ([`reviews::released_request`]).
         let mut reserved = Marker {
             review_head: Some(review_key(pull)),
             review_at: Some(self.now.format(&Rfc3339)?),
-            ..marker.clone()
+            ..if marker.stopped {
+                marker.reset()
+            } else {
+                marker.clone()
+            }
         };
         let text = format!(
             "Review: the review job starts for this head on {pool}; no later pass starts it again."
@@ -8972,7 +8941,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             let task = if drafts::eligible(self.config, repo, pull) {
                 drafts::REVIEW_TASK
             } else {
-                REVIEW_TASK
+                "Review the pinned pull request head using the base-owned review task and bounds."
             };
             json!({"kind": REVIEW, "repo": repo, "item": number.to_string(),
                 "head": head, "pool": pool, "task": task})
@@ -10897,7 +10866,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         } else {
             self.head_checks(&pull, base_required, *queued)
         };
-        let head = text(&pull, "/headRefOid");
+        // Owned, as a released stop's review request is added to `pull`.
+        let head = text(&pull, "/headRefOid").to_owned();
+        let head = head.as_str();
         // Keep the head's CI evidence separate from later synthetic failures
         // (such as merge-group failures), which are not in the head rollup.
         let head_failures = if !promoted
@@ -11222,6 +11193,10 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             && decision.reason == NO_REVIEW
             && from_fork(&pull, &self.config.bot);
         let review_step = if unreviewed && !self.config.policy.review_pools.is_empty() {
+            // Carried to the start, which reserves it under the request.
+            if let Some(request) = reviews::released_request(&marker, &comments, head) {
+                pull["reviewRequest"] = request;
+            }
             self.review_dispatch(repo, &pull, &comments)?
         } else if unreviewed && (self.config.policy.reruns || self.config.policy.unstall) {
             self.review_rerun(repo, &pull)?
@@ -23560,6 +23535,12 @@ mod tests {
                 "body": format!("<!-- {CLAIM}: {claim} -->\n{REVIEW_START}: claimed.")}])
         };
         let (recent, old) = ("2026-10-12T01:55:00Z", "2026-10-12T01:00:00Z");
+        // A stop on the head, released: still the newest marker, unlabelled.
+        let stop = json!({"id": 97, "user": {"login": BOT}, "created_at": "2026-10-12T01:40:00Z",
+            "body": marker_body(&json!({"rounds": 0, "sha": head, "stopped": true}), "Stopped.")});
+        let reserved_from_stop = json!({"id": 98, "user": {"login": BOT}, "created_at": recent,
+            "body": marker_body(&json!({"rounds": 0, "review_head": format!("{head}/97"),
+                "review_at": recent}), "Reserved.")});
         let person = |why: &str| {
             format!(
                 "{REPO}#470 {} needs-human: {why} -> labelled {LABEL}",
@@ -23611,6 +23592,12 @@ mod tests {
             ("and then is a person's", false, json!([]), Value::Null, claimed(old),
                 person(&format!("a review start for {} was claimed and never recorded; inspect the review job's runs before starting another", short(&head))),
                 stopped.clone(), 0),
+            // As the supervisor's `review` action asks: the old runs, claims and
+            // reservations no longer count.
+            ("a released stop starts a fresh review over its failed run", true, json!([{"run_attempt": 2}]), Value::Null,
+                json!([stop.clone(), claimed(old)[0].clone()]), start("started on claude"), started.clone(), 0),
+            ("which is reserved under the stop and never sent again", true, json!([{"run_attempt": 2}]), Value::Null,
+                json!([stop, reserved_from_stop]), wait(REVIEW_RESERVED), vec![], 1),
         ];
         for (name, reruns, listed, usage, comments, line, writes, reviewing) in cases {
             let mut fake = github();
@@ -23727,11 +23714,17 @@ mod tests {
                     json!({"ref": "main", "inputs": {"pr": "470", "head": head, "pool": pool}}),
                     "{name}"
                 );
-                // The claim names the head, and the reservation over it too.
+                // The claim names the head, or the head under a released
+                // stop, and the reservation over it too.
+                let key = match name.starts_with("a released stop") {
+                    true => format!("{head}/97"),
+                    false => head.clone(),
+                };
                 let claim = parse_marker(CLAIM, text(&writes[0].1, "/body")).unwrap();
-                assert_eq!(claim["from"], format!("review:{head}"), "{name}");
+                assert_eq!(claim["from"], format!("review:{key}"), "{name}");
                 let reserved = parse_marker(MARKER, text(&writes[1].1, "/body")).unwrap();
-                assert_eq!(reserved["review_head"], head, "{name}");
+                assert_eq!(reserved["review_head"], key, "{name}");
+                assert!(reserved["stopped"].is_null(), "{name}");
                 assert_eq!(reserved["review_at"], "2026-10-12T02:00:00Z", "{name}");
             }
         }

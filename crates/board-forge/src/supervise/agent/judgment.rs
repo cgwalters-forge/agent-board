@@ -23,7 +23,6 @@ pub const ACTIONS: &[&str] = &[
     "release_listed",
     "supervisor_hold",
     "review",
-    "retry_fix",
     "replace_state",
     "status_update",
 ];
@@ -274,21 +273,11 @@ pub enum Write {
         repository: String,
         item: u64,
     },
-    /// Starts a fresh review run on `pool` for a pull request the pass
-    /// stopped on a review run that failed or was cancelled, then releases
-    /// the stop ([`unstick`]).
+    /// Releases the pass's stop on a pull request whose review run failed or
+    /// was cancelled, so that the pass starts a fresh one ([`unstick`]).
     Review {
         repository: String,
         item: u64,
-        pool: String,
-    },
-    /// Starts the next fix round on `pool` for a pull request the pass
-    /// stopped on a fix round that failed without pushing, counted against
-    /// its rounds, then releases the stop.
-    RetryFix {
-        repository: String,
-        item: u64,
-        pool: String,
     },
     ReplaceState {
         body: String,
@@ -518,19 +507,16 @@ impl Checked {
                 Write::ReleaseListed { .. } => "release_listed",
                 Write::SupervisorHold { .. } => "supervisor_hold",
                 Write::Review { .. } => "review",
-                Write::RetryFix { .. } => "retry_fix",
                 Write::ReplaceState { .. } => "replace_state",
                 Write::StatusUpdate { .. } => "status_update",
             },
         }
     }
 
-    /// Whether the request starts a run that reads its item.
+    /// Whether the request starts a run that reads its item, or has the pass
+    /// start one.
     fn starts_run(&self) -> bool {
-        matches!(
-            self,
-            Self::Dispatch(_) | Self::Write(Write::Review { .. } | Write::RetryFix { .. })
-        )
+        matches!(self, Self::Dispatch(_) | Self::Write(Write::Review { .. }))
     }
 
     fn issue(&self) -> Option<(&str, u64)> {
@@ -551,12 +537,7 @@ impl Checked {
                 | Write::ClearNeedsHuman {
                     repository, item, ..
                 }
-                | Write::Review {
-                    repository, item, ..
-                }
-                | Write::RetryFix {
-                    repository, item, ..
-                },
+                | Write::Review { repository, item },
             ) => Some((repository, *item)),
             _ => None,
         }
@@ -664,16 +645,10 @@ impl Checked {
                     ensure!(*triage_comment > 0, "Missing triage receipt");
                 }
                 Write::RemoveNeedsHuman { .. } => (),
-                Write::Review { pool, .. } | Write::RetryFix { pool, .. } => {
-                    ensure!(
-                        p.agent.pass_config.is_some(),
-                        "No configured pass configuration"
-                    );
-                    ensure!(
-                        p.pools.iter().any(|known| known == pool),
-                        "Pool outside supervisor policy"
-                    );
-                }
+                Write::Review { .. } => ensure!(
+                    p.agent.pass_config.is_some(),
+                    "No configured pass configuration"
+                ),
                 Write::ReleaseListed { repository, item } => ensure!(
                     listed(p, repository, *item).is_some(),
                     "The item is not on the release list"
@@ -775,8 +750,8 @@ impl Checked {
         if let Self::Write(Write::PlanEpic { epic, .. }) = self {
             return plan_epic_ready(api, p, *epic, now);
         }
-        if let Self::Write(w @ (Write::Review { .. } | Write::RetryFix { .. })) = self {
-            return unstick::ready(api, p, w).map(drop);
+        if let Self::Write(w @ Write::Review { .. }) = self {
+            return unstick::ready(api, p, w);
         }
         if let Self::Write(Write::StatusUpdate {
             summary,
@@ -932,9 +907,7 @@ impl Checked {
                 } => {
                     return infrastructure::apply(api, p, repository, *item, owner, *fix);
                 }
-                Write::Review { .. } | Write::RetryFix { .. } => {
-                    return unstick::apply(api, p, ctx, w);
-                }
+                Write::Review { .. } => return unstick::apply(api, p, w),
                 Write::PlanEpic {
                     epic,
                     reason: PlanReason::NoRunnableWork,

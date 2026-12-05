@@ -121,31 +121,26 @@ permission or upstream posting authority is added.
 
 With `pr.assignHolds`, a pass stop requests the operator's review and the
 pass skips the pull request ("operator review pending") until that request
-goes. Many such stops are mechanical: a review run that failed or was
-cancelled, or a fix round whose run failed without pushing (agent-board#1310).
-Two actions let the supervisor unstick them, each off unless its own
-`agent.dailyCaps` entry (`review`, `retry_fix`, 0–100) is set. Neither only
-releases a stop: the pass takes a released stop up with fresh fix rounds, as
-when the operator removes the request, and that reset is the operator's.
+goes. Many such stops are mechanical, such as a review run that failed or was
+cancelled (agent-board#1310). The `review` action lets the supervisor unstick
+those, off unless `agent.dailyCaps.review` (0–100) is set.
 
-- `review` starts a fresh review run on `pool` for a stop on a review run that
-  failed or was cancelled (`the review job's run URL ended (failure|cancelled)`),
-  re-run or too old to re-run alike, then removes the request. The run goes to
-  the pass's review workflow for the repository with the inputs and task the
-  pass's own review start uses, so that its verdict counts. Since its release
-  gives the pass fresh counts, it is refused on a stop that has spent any: a
-  fix or continuation round, a checks rerun or a merge queue removal.
-- `retry_fix` starts the next fix round on `pool` for a stop on a fix round
-  whose run failed without pushing (`fix round N is blocked: its run URL ended
-  (CONCLUSION)`, any conclusion but `success`), then removes the request. It
-  first posts that round's marker as the pass would, keeping the stop's
-  counts, so the round counts against `fixRounds`, and then records its run
-  there; the pass follows it as one of its own. With no fix round left it is
-  refused.
+`review` only removes the request, on a stop on a review run that failed or
+was cancelled (`the review job's run URL ended (failure|cancelled)`), re-run
+or too old to re-run alike. The pass takes any released stop on the current
+head as a request for a fresh review of it, as a `/review` command is one: the
+head's earlier review runs, claims and reservations no longer count, and the
+pass starts the review job itself when its own admission (`wip`, held pools,
+caps, holds) and pacing allow, claimed and reserved under the stop's comment
+so that it is never started twice. The release also gives the pass fresh
+counts, as when the operator removes the request; that reset is the
+operator's, so `review` is refused on a stop that has spent any: a fix or
+continuation round, a checks rerun or a merge queue removal. Fix rounds stay
+the pass's alone to start.
 
-The concrete threat is a prompt-injected agent spending runs on, or releasing,
-a pull request the pass did not park, or one the operator has taken up. So
-each action, at preflight and again just before it writes, requires: an open,
+The concrete threat is a prompt-injected agent releasing a pull request the
+pass did not park, or one the operator has taken up. So `review`, at
+preflight and again just before it writes, requires: an open,
 non-draft pull request of the configured bot in `follow`, without a `hold` or
 supervisor hold label, in a repository confirmed public, as the pass admits a
 run; the bot's newest poll
@@ -153,22 +148,14 @@ marker on it an unedited stop on the current head, not a missing-data stop
 (a person releases those); the operator's review
 requested, with the newest such request the bot's and no later than the stop;
 and no comment or submitted review by the operator since the stop, one in the
-stop's own second counting as since. They also refuse a conversation holding
-the supervisor note, a
-`pool` outside the pools file and the pass's own pools for the run
-(`pr.reviewPools`, or `pr.fixPools`, else `kindPools.fix`, with tiers expanded
-as the policy knows them), and need `agent.passConfig`, from which they read
-`pr.reviewWorkflow`, `pr.reviewDispatchRepositories` and `fixRounds`. A batch
-holds at most one of the two per pull request, and none beside a comment on
-it. A failed fix start edits the posted round marker back into a stop with the
-round given back, as the pass stops on a failed start, and leaves the review
-request; edited, that stop is no action's to take again until a person looks.
-With `pr.supervisorHolds` the pass holds an empty fix round with
-`needs-infra-fix` rather than a review request, so `retry_fix` applies only to
-such stops made without it. `review` and `retry_fix` dispatch in the pull
-request's repository and `dispatchRepo` respectively, and each removes a
-review request there: the executor's token needs Actions and pull request
-write access in the followed repositories where they are enabled.
+stop's own second counting as since. It also refuses a conversation holding
+the supervisor note, which the review run would read, and needs
+`agent.passConfig`: only where the pass starts the review job's runs itself
+(`pr.reviewPools` and `pr.reviewWorkflow` set, the repository not in
+`pr.reviewDispatchRepositories`) does a release get a fresh one. A batch holds
+at most one per pull request, and none beside a comment on it. It removes a
+review request in the pull request's repository, so the executor's token needs
+pull request write access in the followed repositories where it is enabled.
 
 ### Triggering the agent
 
@@ -627,9 +614,7 @@ poll file and supervisor file, not the pass's distinct configuration format.
 The required/optional names below, all `agent` keys in the example, and the
 threshold table are the supported field inventory. `agent.dailyCaps` accepts only
 the judgment action names shown in the example; dispatch kinds are `triage`,
-`research` and `implement`, never `fix` or arbitrary job kinds. Only
-[`retry_fix`](#unsticking-parked-pull-requests) starts a fix round, and only
-from the pass's own stop.
+`research` and `implement`, never `fix` or arbitrary job kinds.
 
 Compatibility includes the loader's current asymmetries, not an invented strict
 schema: unknown poll-file top-level keys and unknown `agent` keys are rejected;
@@ -912,8 +897,7 @@ The examples below show all fields for each action; none accepts extra fields.
 {"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":5,"evidence":"operator_comment","comment":901}
 {"type":"supervisor_action","action":"clear_needs_human","repository":"OWNER/repo","item":6,"evidence":"closed"}
 {"type":"supervisor_action","action":"release_listed","repository":"OWNER/repo","item":7}
-{"type":"supervisor_action","action":"review","repository":"OWNER/repo","item":8,"pool":"small"}
-{"type":"supervisor_action","action":"retry_fix","repository":"OWNER/repo","item":9,"pool":"small"}
+{"type":"supervisor_action","action":"review","repository":"OWNER/repo","item":8}
 {"type":"supervisor_action","action":"replace_state","body":"Arbitrary memory, including structured state."}
 {"type":"supervisor_action","action":"status_update","status":"on-track","summary":"What it means.","notes":{"OWNER/repo#1":"Why it matters."}}
 ```
