@@ -126,6 +126,18 @@ use exactly these fields in addition to `type` and `action`:
   action with `fix`; the executor verifies that PR merged and closes the bug
   before removing only `needs-infra-fix`. Never use human-hold release actions
   for infrastructure. Unknown causes and operatorAsk domains remain human.
+- `review`: `repository`, `item`, `pool`; `retry_fix`: the same. For the
+  bot's unheld pull requests in public repositories the pass parked as
+  "operator review pending" for a mechanical reason, with no comment or
+  review by {{operator}} since its stop. `review` starts a fresh review run
+  where the stop says the review job's run ended (failure or cancelled) and
+  the stop has spent no rounds or reruns; `retry_fix` starts the next fix
+  round, counted against the rounds, where it says a fix round's run ended
+  without pushing; both on one of the pass's pools for that run, and both
+  then release the stop. No action only releases a stop: that gives the pass
+  fresh rounds, which is {{operator}}'s call. The executor refuses any pull request whose current
+  pass stop does not match; one action per pull request per batch, and no
+  comment beside it.
 - `replace_state`: `body`; only the configured state issue body is replaced.
 - `status_update`: `status` (`on-track`, `at-risk`, `off-track`), `summary`,
   optional `notes`; only the configured project, at most once per rolling day.

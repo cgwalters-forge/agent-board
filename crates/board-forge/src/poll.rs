@@ -261,6 +261,17 @@ const REVIEW_RUN_READS: u64 = 10;
 const REVIEW_RERUN: &str = "review rerun";
 /// The step that starts the review job for a head ([`Pass::review_start`]).
 const REVIEW: &str = "review";
+/// The task of an ordinary dispatched review ([`Pass::review_start`]).
+pub(crate) const REVIEW_TASK: &str =
+    "Review the pinned pull request head using the base-owned review task and bounds.";
+/// How a stop comment's text starts, before its reason ([`Pass::stop`]).
+pub(crate) const STOPPED: &str = "The poll stopped following this pull request: ";
+/// How the reason of a stop on a review run that ended with no review starts
+/// ([`Pass::review_rerun_of`]).
+pub(crate) const REVIEW_RUN_ENDED: &str = "the review job's run ";
+/// What follows the round's name in the reason of a stop on a round whose run
+/// ended and pushed nothing ([`started`]).
+pub(crate) const ROUND_BLOCKED: &str = " is blocked: its run ";
 /// The review job's runs the pass started, read newest first since the start
 /// of the previous day (UTC), one page: a head with none of them is due one.
 const REVIEW_DISPATCH_READS: u64 = 100;
@@ -3895,6 +3906,51 @@ impl Marker {
         }
     }
 
+    /// Whether a release of this stop gives nothing back: [`Self::reset`]
+    /// loses only the stop itself, not counts it spent.
+    pub(crate) fn fresh(&self) -> bool {
+        let stop = Marker {
+            id: None,
+            sha: None,
+            at: None,
+            stopped: false,
+            ..self.clone()
+        };
+        stop == self.reset()
+    }
+
+    /// Fix round `round` on `head`, started from this stop by the
+    /// supervisor's `retry_fix`. Unlike [`Self::reset`] it keeps the stop's
+    /// counts, so the round counts against `fixRounds`, and once the hold
+    /// comes off the pass follows its run as one of its own.
+    pub(crate) fn retried(&self, round: u64, head: &str, at: String, pool: &str) -> Marker {
+        Marker {
+            id: None,
+            rounds: round,
+            diagnosed: false,
+            sha: Some(head.to_owned()),
+            run: None,
+            at: Some(at),
+            stopped: false,
+            missing_data_run: None,
+            pool: Some(pool.to_owned()),
+            continuing: false,
+            raising: false,
+            comments: Vec::new(),
+            pending: Vec::new(),
+            answering: false,
+            rebasing: false,
+            review_head: None,
+            review_at: None,
+            ..self.clone()
+        }
+    }
+
+    /// The marker comment's body, as the pass writes it.
+    pub(crate) fn body(&self, text: &str, footer: &Footer) -> String {
+        marker_body(&self.state(), text, footer)
+    }
+
     /// The round of the run the marker names, as a decision line says it.
     fn round_name(&self) -> String {
         if self.continuing {
@@ -4104,7 +4160,7 @@ fn labelled(pull: &Value) -> bool {
 
 /// Whether `labels`, GraphQL's nodes or the REST list, carry [`HOLD_LABEL`].
 /// GitHub's label names are case-insensitive.
-fn holds(labels: &[Value]) -> bool {
+pub(crate) fn holds(labels: &[Value]) -> bool {
     labels.iter().any(|l| {
         l["name"].as_str().is_some_and(|n| {
             n.eq_ignore_ascii_case(HOLD_LABEL)
@@ -5189,7 +5245,7 @@ fn started(
             return step(
                 "needs-human",
                 format!(
-                    "{round} is blocked: its run {url} ended ({conclusion}){again} and pushed no new head for {} ({why}){charged}",
+                    "{round}{ROUND_BLOCKED}{url} ended ({conclusion}){again} and pushed no new head for {} ({why}){charged}",
                     short(head)
                 ),
             )
@@ -7265,11 +7321,9 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             // Below the release instructions, so that the run's text cannot
             // stand in for or run into them.
             (None, Some(run_reason)) => format!(
-                "The poll stopped following this pull request: {reason}. {release}\n\nThe run reported (unverified): {run_reason}"
+                "{STOPPED}{reason}. {release}\n\nThe run reported (unverified): {run_reason}"
             ),
-            (None, None) => {
-                format!("The poll stopped following this pull request: {reason}. {release}")
-            }
+            (None, None) => format!("{STOPPED}{reason}. {release}"),
         };
         // CI output, fenced so that nothing in it renders, mentions or links;
         // without its backticks, it cannot close the fence either, and
@@ -8412,7 +8466,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             return Ok(None);
         }
         let url = format!("https://github.com/{repo}/actions/runs/{id}");
-        let ended = format!("the review job's run {url} ended ({conclusion})");
+        let ended = format!("{REVIEW_RUN_ENDED}{url} ended ({conclusion})");
         let unread = !whole;
         let window = rerun_window(self.now, run);
         let decision = if rerun_before {
@@ -8918,7 +8972,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             let task = if drafts::eligible(self.config, repo, pull) {
                 drafts::REVIEW_TASK
             } else {
-                "Review the pinned pull request head using the base-owned review task and bounds."
+                REVIEW_TASK
             };
             json!({"kind": REVIEW, "repo": repo, "item": number.to_string(),
                 "head": head, "pool": pool, "task": task})
