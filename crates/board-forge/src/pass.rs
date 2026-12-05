@@ -5223,6 +5223,17 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         &mut lines,
     )?;
     let config = resolved.as_ref().unwrap_or(config);
+    let expiries = (config.state.is_some() && !config.public_state).then(|| {
+        let preview = matches!(mode, Mode::Preview);
+        let (next, expiry_lines) =
+            resets::expiries(&config.pools, &previous.reset_expiries, now, preview);
+        lines.extend(expiry_lines);
+        if preview {
+            previous.reset_expiries.clone()
+        } else {
+            next
+        }
+    });
     let mut report = stages(
         client,
         dispatcher,
@@ -5282,6 +5293,9 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
             None => BTreeMap::new(),
         };
         let state = report.state.get_or_insert(previous);
+        if let Some(expiries) = expiries {
+            state.reset_expiries = expiries;
+        }
         state.carried_holds = carried;
         state.hold_scope = if state.quiet_waits.is_empty() && state.carried_holds.is_empty() {
             None
@@ -12030,7 +12044,7 @@ pub(crate) mod pressure;
 pub mod promote;
 pub mod public_state;
 mod pull_links;
-mod resets;
+pub(crate) mod resets;
 pub mod revisit;
 mod routing;
 pub mod sessions;
