@@ -170,6 +170,42 @@ Pull requests already parked by the old rule are not released: their label or
 review request is a hold the poll does not lift (agent-board#1294). A review job run that fails
 again after its rerun still stops for the operator.
 
+### Run reports (#1301)
+
+The concrete failure prevented is a fix round spent on a head whose previous
+round's run already said there was nothing it could fix. On
+cgwalters-forge/bootc-dev-actions#9, round 1 (tracker run 47243131684) reported
+that the only failing check never ran because no runner has its labels; twelve
+hours later round 2 (run 47359108426) found the same. `pr.runReports: true` in
+the pass (`runReports: true` in standalone poll) enables it; it is off by
+default.
+
+It applies only where [failed rounds count](#failed-rounds-count-1294) would
+start the next fix round on the head a round the poll started left unchanged,
+and only when that round's run succeeded. The poll reads that exact run's checked
+report as [stop reasons](#stop-reasons-1119) do: one artifact of the first
+attempt of a public caller's run, quoted only if a fresh read still shows that
+attempt completed and unchanged. If it is a single `noop` with its reason
+(or, with `stopReasons`, a `missing_data` one), the head stops instead, with
+the usual label or review request and the reason quoted below the release
+instructions, with or without `stopReasons`; with `supervisorHolds` it is an
+empty-fix infrastructure stop, as any empty round's. Removing the hold starts
+fresh rounds as with any stop. A run that failed, a report without such a
+reason, a private caller, a rerun, or a round an operator directed keeps the
+existing decision. So does a read that fails, such as a broken archive; the
+pass's line for the pull request says why. The reads are repeated each pass
+the round would be counted, whether or not the stop can be written.
+
+The run's report is the only evidence: no comment, by the bot or anyone else,
+and no PR text is read. The reason withholds one round; it routes, releases or
+grants nothing, and its prose decides nothing else. Acting on what the reason
+names, such as a check with no runner (agent-board#1300), is not done here; nor
+is reading the run's comment on its item, which needs agentic-job to bind it to
+the run before it can stand in for the report.
+
+Deployment requires tracker `.github/pass.json` key `pr.runReports` set to
+`true`; no caller configuration is changed here.
+
 ### Review run failures (#1119)
 
 The concrete failure prevented is a fix round charged to the branch when only
