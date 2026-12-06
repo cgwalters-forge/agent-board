@@ -28,14 +28,30 @@ fn stacked_pull_request_deferred_review_rechecks_base_history() {
                 "pageInfo": {"hasPreviousPage": false}}}),
             "base force-push history changed after the decision",
         ),
+        // The base moved under the same name before any timeline event.
+        (
+            LOWER,
+            json!({"baseRefOid": "2".repeat(40)}),
+            "stack base commit changed after the decision",
+        ),
+        (
+            LOWER,
+            json!({"baseRefOid": null}),
+            "stack base commit is unread",
+        ),
     ] {
         for (action, apply) in [REVIEW, REVIEW_RERUN]
             .into_iter()
             .flat_map(|action| [(action, false), (action, true)])
         {
             let mut fake = github();
-            fake.pulls
-                .insert(470, pull("pull-470", json!({"baseRefName": base})));
+            fake.pulls.insert(
+                470,
+                pull(
+                    "pull-470",
+                    json!({"baseRefName": base, "baseRefOid": "1".repeat(40)}),
+                ),
+            );
             fake.late_pull_fields = Some(fields.clone());
             let mut cfg = config();
             cfg.policy.stack_recovery = true;
@@ -70,6 +86,8 @@ fn stacked_pull_request_deferred_review_rechecks_base_history() {
 
 #[test]
 fn stacked_pull_requests_are_retargeted_and_never_queued() {
+    const BASE: &str = "1111111111111111111111111111111111111111";
+    const MOVED: &str = "2222222222222222222222222222222222222222";
     let comment = format!("POST repos/{REPO}/issues/470/comments");
     let labelled = vec![
         format!("POST repos/{REPO}/labels"),
@@ -113,16 +131,32 @@ fn stacked_pull_requests_are_retargeted_and_never_queued() {
             ("someone else's merged", vec![lower("someone", "MERGED", "main")], broken.clone(), labelled.clone(), None),
             ("the fork's branch of that name merged", vec![forked], broken, labelled, None),
         ];
-    // Stack recovery leaves a current stack to this path unchanged.
-    for ((name, pulls, line, writes, onto), recovery) in cases
-        .into_iter()
-        .flat_map(|case| [(case.clone(), false), (case, true)])
+    // Stack recovery follows the normal path while the observed base is stable.
+    for ((name, pulls, line, writes, onto), recovery, late_base) in
+        cases.into_iter().flat_map(|case| {
+            let mut runs = vec![(case.clone(), false, None), (case.clone(), true, None)];
+            if case.4 == Some("main") {
+                runs.extend([
+                    (case.clone(), false, Some(json!(MOVED))),
+                    (case.clone(), true, Some(json!(MOVED))),
+                    (case, true, Some(Value::Null)),
+                ]);
+            }
+            runs
+        })
     {
         let mut fake = github();
         fake.pulls.insert(
             470,
-            pull("pull-470", json!({"baseRefName": "dispatch/469"})),
+            pull(
+                "pull-470",
+                json!({"baseRefName": "dispatch/469", "baseRefOid": BASE}),
+            ),
         );
+        if let Some(oid) = &late_base {
+            // The same ref name, head, and timeline are returned at admission.
+            fake.late_pull_fields = Some(json!({"baseRefOid": oid}));
+        }
         fake.lower = pulls;
         for path in ["rules/branches", "branches"] {
             let main = fake.rest[&format!("{API_ROOT}repos/{REPO}/{path}/main")].clone();
@@ -149,6 +183,16 @@ fn stacked_pull_requests_are_retargeted_and_never_queued() {
         )
         .unwrap();
         let got = outcome.lines.last().unwrap();
+        if recovery && let Some(oid) = &late_base {
+            let reason = if oid.is_null() {
+                "stack base commit is unread"
+            } else {
+                "stack base commit changed after the decision"
+            };
+            assert!(got.ends_with(&format!("not taken: {reason}")), "{got}");
+            assert!(fake.writes.borrow().is_empty(), "{got}");
+            continue;
+        }
         assert!(got.ends_with(&line), "{name} {recovery}: {got}");
         assert_eq!(written(&fake.writes), writes, "{name} {recovery}");
         assert_eq!(
