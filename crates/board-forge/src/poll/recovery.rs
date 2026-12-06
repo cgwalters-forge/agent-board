@@ -384,6 +384,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         );
         let apply = self.apply.as_ref().context("triage apply")?;
         let (dispatcher, workflow) = (apply.dispatcher, apply.workflow.clone());
+        dispatcher.check_request_admission()?;
         let start = Start {
             issue_repository: None,
             repository: repo,

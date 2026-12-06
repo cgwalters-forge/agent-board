@@ -449,6 +449,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
         body: Value,
         allowed: u16,
     ) -> Result<(u16, Value)> {
+        client.check_request_admission()?;
         self.writable(path)?;
         if self.intaking
             && let Some(caps) = self.caps
@@ -917,6 +918,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             run_details: true,
         };
         let admit = || {
+            dispatcher.check_request_admission()?;
             if self.intaking
                 && let Some(caps) = self.caps
             {
