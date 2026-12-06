@@ -15028,6 +15028,59 @@ fn closing_pull(replay: &mut Replay, (repo, number): (&str, u64), author: &str) 
     }
 }
 
+#[test]
+fn stored_run_on_previous_caller_gates_replanning_but_allows_merge_recognition() {
+    let old = "example/previous-caller";
+    for (http, status, has_merge) in [
+        (200, "in_progress", false),
+        (404, "", false),
+        (200, "completed", true),
+    ] {
+        let mut replay = without_epics(replay());
+        only(&mut replay, &["cgwalters-forge/tracker#468"]);
+        for note in comments_468(&mut replay) {
+            let body = text(note, "/body");
+            if body.contains(plan::DISPATCH_MARKER) {
+                let url = crate::runs::receipt_link(body).unwrap();
+                note["body"] = body
+                    .replace(
+                        url,
+                        &format!("https://github.com/{old}/actions/runs/{MERGED_RUN}"),
+                    )
+                    .into();
+            }
+        }
+        replay.requests.push(json!({"request": {"get": format!("{API_ROOT}repos/{old}/actions/runs/{MERGED_RUN}")},
+            "answer": {"status": http, "headers": {}, "body": {"status": status, "conclusion": "failure"}}}));
+        if has_merge {
+            closing(&mut replay);
+            let (variables, read) = close_read_468();
+            replay.requests.push(
+                json!({"request": graphql_key(CLOSE_QUERY, &variables), "answer": {"data": read}}),
+            );
+        }
+        let report = preview(
+            &config(json!({"replanAfterDays": 1, "reruns": has_merge})),
+            &replay,
+        );
+        let expected = match (http, has_merge) {
+            (404, _) => "recorded run: GitHub HTTP status 404",
+            (_, true) => "merged and finishes it; close as completed",
+            _ => "recorded run is not known to have finished",
+        };
+        assert!(
+            report.lines.iter().any(|l| l.contains(expected)),
+            "{expected}: {:?}",
+            report.lines
+        );
+        assert!(
+            !report.lines.iter().any(|l| l.starts_with("start ")),
+            "{:?}",
+            report.lines
+        );
+    }
+}
+
 /// With `replanAfterDays`, an issue whose implement plan's run ended and
 /// that is still open is triaged once, that many days after the plan's
 /// dispatch record; a triage plan's record is left to `triageFollowUpDays`.
