@@ -87,6 +87,27 @@ pub(super) fn planning(
     )
 }
 
+/// The pool for an item a caller outside the pass starts, by the pass's own
+/// draw: the supervisor's executor (`agent.dispatchPassRules`). `labels` are
+/// the item's complete labels; an unknown `priority` or usage keeps
+/// `fallback`.
+pub fn sample(
+    config: &Config,
+    usage: Option<&Value>,
+    (priority, labels): (Option<&str>, &[String]),
+    fallback: String,
+    now: OffsetDateTime,
+) -> String {
+    select_with(
+        config,
+        usage,
+        (priority, Some(labels), false),
+        fallback,
+        now,
+        crate::pool_choice::index,
+    )
+}
+
 // One draw over disjoint intervals: an unavailable variant's share falls
 // back, rather than increasing another variant's share. No retry loop.
 fn select_with(
