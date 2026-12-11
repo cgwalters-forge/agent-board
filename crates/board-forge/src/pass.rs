@@ -7496,6 +7496,7 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                             | "answer"
                             | "review"
                             | "review rerun"
+                            | "re-review"
                             | "run rerun"
                             | "check rerun"
                     )

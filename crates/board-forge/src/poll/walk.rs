@@ -34,6 +34,11 @@ pub(super) struct Pass<'a, R, G> {
     pub(super) stalled_heads_reported: usize,
     /// Stops [`Pass::stop_lapse`] released, where no [`Caps`] counts them.
     pub(super) stop_lapses: usize,
+    /// Fresh reviews [`Pass::stale_review`] asked for, where no [`Caps`]
+    /// counts them.
+    pub(super) stale_review_reruns: usize,
+    /// Fresh reviews' reruns still going ([`Pass::stale_running`]).
+    pub(super) re_reviewing: usize,
     /// See [`Outcome::merged`].
     pub(super) merged: usize,
     /// Confirmed terminal pull requests, excluding merge queue admissions.
@@ -323,6 +328,8 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             dispatched: 0,
             stalled_heads_reported: 0,
             stop_lapses: 0,
+            stale_review_reruns: 0,
+            re_reviewing: 0,
             merged: 0,
             terminal: BTreeSet::new(),
             preview_merges: 0,
