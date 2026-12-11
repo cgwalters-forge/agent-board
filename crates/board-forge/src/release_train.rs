@@ -1478,24 +1478,26 @@ fn bare_is_project(target: &str, project: &str) -> bool {
     target.split_once('/').map(|(_, name)| name) == Some(project)
 }
 
-/// The one pin of `target`'s workflows in `files`, a tag or a commit, and
-/// the version it is: the tag's, or the `<project> vX.Y.Z` beside a commit
-/// on its line, or failing that, in a pin of the project's own repository,
-/// a `# vX.Y.Z` right after the commit.
-pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result<Pin> {
+/// Each pin of `target`'s workflows in `text`: where its tag or commit
+/// starts, the pin, and the version beside it, if any: the tag's, or the
+/// `<project> vX.Y.Z` beside a commit on its line, or failing that, in a pin
+/// of the project's own repository, a `# vX.Y.Z` right after the commit.
+fn pins_in<'t>(
+    text: &'t str,
+    target: &str,
+    project: &str,
+) -> Vec<(usize, &'t str, Option<&'t str>)> {
     let uses = format!("{target}/.github/workflows/");
     let named = format!("{project} ");
     let bare = bare_is_project(target, project);
-    let mut pins = BTreeSet::new();
-    let mut versions = BTreeSet::new();
-    for (_, text) in files {
-        let line_end = |s: &str| s.find(['\n', '\r']).unwrap_or(s.len());
-        let found = matches(text, &uses, |s| {
-            let at = workflow_at(s, uses.len())?;
-            let pin = pin_at(&s[at..])?;
-            Some(at + pin.len() + line_end(&s[at + pin.len()..]))
-        });
-        for (start, len) in found {
+    let line_end = |s: &str| s.find(['\n', '\r']).unwrap_or(s.len());
+    let found = matches(text, &uses, |s| {
+        let at = workflow_at(s, uses.len())?;
+        let pin = pin_at(&s[at..])?;
+        Some(at + pin.len() + line_end(&s[at + pin.len()..]))
+    });
+    found
+        .map(|(start, len)| {
             let s = &text[start..start + len];
             let at = workflow_at(s, uses.len()).unwrap_or_default();
             let pin = pin_at(&s[at..]).unwrap_or_default();
@@ -1506,6 +1508,18 @@ pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result
                     bare.then(|| rest.strip_prefix(BARE_VERSION).and_then(version_at))?
                 }),
             };
+            (start + at, pin, version)
+        })
+        .collect()
+}
+
+/// The one pin of `target`'s workflows in `files`, a tag or a commit, and
+/// the version it is, as [`pins_in`] reads it.
+pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result<Pin> {
+    let mut pins = BTreeSet::new();
+    let mut versions = BTreeSet::new();
+    for (_, text) in files {
+        for (_, pin, version) in pins_in(text, target, project) {
             pins.insert(pin.to_owned());
             versions.insert(version.map(str::to_owned));
         }
@@ -1520,6 +1534,133 @@ pub fn pin_of(files: &[(String, String)], target: &str, project: &str) -> Result
         }),
         _ => stall(format!("no single pin of {target} with its version")),
     }
+}
+
+/// How a wrapper marks a commit pin of code no release has yet.
+const FROM_MAIN: &str = " # from main";
+
+/// The paths under a repository that may link to one of its commits.
+const COMMIT_LINKS: [&str; 3] = ["blob", "tree", "commit"];
+
+/// `files` with each commit pin of `target`'s workflows that has no version
+/// beside it, and its `# from main`, replaced by the one versioned pin, so
+/// that [`repin`] moves them together. A wrapper fix that needs unreleased
+/// code pins it from main until a release carries it (actions#361); `released`
+/// stalls unless the commit is in the release being pinned, which would
+/// otherwise drop code the wrapper needs. Files with no such pin, with a
+/// ref that only starts with a commit, or not exactly one versioned pin for
+/// [`pin_of`] to stall on, are returned as they are.
+///
+/// Only a pin that ends its line, or whose line ends in `# from main`, is
+/// rewritten, and elsewhere the commit may appear only in a link into
+/// `target` (`TARGET/blob/SHA`). Anything else, such as a quoted or flow
+/// mapping ref, a fork's pin, a checkout's `ref:` or a guard comparing the
+/// commit, stalls naming it: the train cannot tell how to move it.
+pub fn adopt_unreleased(
+    files: &[(String, String)],
+    target: &str,
+    project: &str,
+    mut released: impl FnMut(&str) -> Result<()>,
+) -> Result<Vec<(String, String)>> {
+    let found: Vec<_> = files
+        .iter()
+        .flat_map(|(_, text)| {
+            pins_in(text, target, project)
+                .into_iter()
+                .map(move |(at, pin, version)| (ours(text, at, target, pin), pin, version))
+        })
+        .collect();
+    let versioned: BTreeSet<_> = found
+        .iter()
+        .filter_map(|&(_, pin, version)| Some((pin, version?)))
+        .collect();
+    let unversioned: BTreeSet<_> = found
+        .iter()
+        .filter(|(_, _, version)| version.is_none())
+        .map(|&(_, pin, _)| pin)
+        .collect();
+    let [(pin, version)] = versioned.into_iter().collect::<Vec<_>>()[..] else {
+        return Ok(files.to_vec());
+    };
+    // The versioned commit itself is repin's to move, wherever it is.
+    let unversioned: BTreeSet<_> = unversioned.into_iter().filter(|&c| c != pin).collect();
+    if found
+        .iter()
+        .any(|&(ends, _, version)| !ends && version.is_none())
+    {
+        return Ok(files.to_vec());
+    }
+    for commit in &unversioned {
+        released(commit)?;
+    }
+    let beside = match (pin.starts_with('v'), bare_is_project(target, project)) {
+        (true, _) => String::new(),
+        (false, true) => format!("{BARE_VERSION}{version}"),
+        (false, false) => format!(" # {project} v{version}"),
+    };
+    let cannot = |path: &str, commit: &str| {
+        stall(format!(
+            "{path} has {target}@{commit} where the train cannot move it"
+        ))
+    };
+    let mut out = vec![];
+    for (path, text) in files {
+        let mut moved = String::with_capacity(text.len());
+        let mut copied = 0;
+        for (at, commit, version) in pins_in(text, target, project) {
+            if version.is_some() {
+                continue;
+            }
+            let end = at + commit.len();
+            let rest = &text[end..];
+            let rest = &rest[..rest.find(['\n', '\r']).unwrap_or(rest.len())];
+            if !matches!(rest, "" | FROM_MAIN) {
+                return cannot(path, commit);
+            }
+            moved.push_str(&text[copied..at]);
+            moved.push_str(pin);
+            moved.push_str(&beside);
+            copied = end + rest.len();
+        }
+        moved.push_str(&text[copied..]);
+        for commit in &unversioned {
+            if moved
+                .match_indices(commit)
+                .any(|(at, _)| !linked(&moved[..at], target))
+            {
+                return cannot(path, commit);
+            }
+            // As repin moves a commit wherever it appears; a tag only in a pin.
+            if !pin.starts_with('v') {
+                moved = moved.replace(commit, pin);
+            }
+        }
+        out.push((path.clone(), moved));
+    }
+    Ok(out)
+}
+
+/// Whether the pin at `at` in `text` is the whole ref of `target` itself:
+/// not of a repository whose name ends in it, and not a branch that starts
+/// with 40 hex digits.
+fn ours(text: &str, at: usize, target: &str, pin: &str) -> bool {
+    let owner = text[..at].rfind(target).map(|i| &text[..i]);
+    owner.is_some_and(|before| !before.ends_with(repo_char))
+        && !text[at + pin.len()..].starts_with(|c: char| repo_char(c) || c == '/')
+}
+
+/// Whether `before` ends in a link into `target`'s tree at a commit.
+fn linked(before: &str, target: &str) -> bool {
+    COMMIT_LINKS.iter().any(|kind| {
+        before
+            .strip_suffix(&format!("{target}/{kind}/"))
+            .is_some_and(|head| !head.ends_with(repo_char))
+    })
+}
+
+/// Whether `c` can be part of a repository's owner or name.
+fn repo_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-_.".contains(c)
 }
 
 /// Moves every pin of `target`'s workflows in `files` to `to.pin`, and the
@@ -2633,6 +2774,26 @@ impl Pass<'_> {
         Ok(())
     }
 
+    /// Stalls unless `commit` of the release repository is an ancestor of
+    /// release `version`'s commit `sha`, or is it.
+    fn in_release(&mut self, commit: &str, sha: &str, version: &str) -> Result<()> {
+        let repo = self.config.release.repository.clone();
+        let compared = match self.get(&format!(
+            "/repos/{repo}/compare/{commit}...{sha}?per_page=1"
+        )) {
+            // GitHub cannot compare them: the commit is not in the release.
+            Err(e) if matches!(status(&e), Some(404 | 422)) => Value::Null,
+            compared => compared
+                .with_context(|| format!("compare {repo} {commit} with v{version} at {sha}"))?,
+        };
+        if !matches!(compared["status"].as_str(), Some("ahead" | "identical")) {
+            return stall(format!(
+                "the wrappers pin {repo}@{commit}, which is not in v{version}"
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether to move a pin, which `file` has, to the wrappers merge: only
     /// if the merge is a strict descendant of it. A pin that is not, and is
     /// not the merge, is never moved, and holds done (as callers that follow
@@ -3613,6 +3774,9 @@ impl Pass<'_> {
                 let target = &c.release.repository;
                 let url = self.open(&c.wrappers, branch, &text, |pass, sha| {
                     let files = pass.contents(&c.wrappers.repository, sha, &c.wrappers.files)?;
+                    let files = adopt_unreleased(&files, target, project, |commit| {
+                        pass.in_release(commit, &to.pin, version)
+                    })?;
                     match &host {
                         Some(merge) => {
                             let moved = repin_release(&files, target, project, &to, false)?;
