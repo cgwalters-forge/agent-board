@@ -267,7 +267,7 @@ impl<C: Rest + Transport> Transport for Reads<'_, '_, C> {
     }
 }
 
-/// Stage 4b's held candidates for the summary line ([`Report::promote_holds`]),
+/// Promotion candidates held, for the summary line ([`Report::promote_holds`]),
 /// so an approved draft that cannot promote is not only a log line.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Holds {

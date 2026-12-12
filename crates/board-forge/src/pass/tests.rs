@@ -1512,6 +1512,110 @@ fn an_unattempted_candidate_does_not_advance_the_scan_cursor() {
     }
 }
 
+#[test]
+fn slow_stateful_passes_keep_publishing_holds() {
+    use std::rc::Rc;
+
+    let mut state = State::default();
+    let mut previous = holds::render(&holds::snapshot(
+        &[],
+        "2026-10-01T00:00:00Z".into(),
+        Default::default(),
+    ))
+    .unwrap();
+    // Two passes with room to start work, then one that returns early
+    // because the listing already fills WIP. A slow optional read must not
+    // spend the time these passes have left before reporting.
+    const POLICY: &str = "contents/upstream-policy/composefs/composefs-rs.md";
+    let removed = "cgwalters-forge/tracker#527";
+    for (wip, changed_board) in [(8, false), (8, true), (2, false)] {
+        let mut cfg = config(json!({
+            "holds": {"repository": "cgwalters-forge/bot-ops", "issue": 1},
+            "state": "pass-state.json", "wip": wip
+        }));
+        let (mut promotion, promotion_config) = crate::promote::tests::awaiting_scenario();
+        cfg.promote = promotion_config.promote;
+        *answer(&mut promotion, POLICY) = json!({"absent": true});
+        let mut forge = Forge::new(None, false);
+        if changed_board {
+            let remaining: Vec<_> = FIRST
+                .iter()
+                .copied()
+                .filter(|issue| *issue != removed)
+                .collect();
+            only(&mut forge.replay, &remaining);
+        }
+        forge.replay.requests.extend(promotion.requests);
+        rest_comment_pages(&mut forge.replay);
+        forge.holds_destination(true);
+        forge.previous_holds(previous);
+        let began = Instant::now();
+        let clock = Rc::new(Cell::new(began));
+        let bounds = Rc::new(Bounds {
+            clock: Some(clock.clone()),
+            ..Bounds::new(
+                PASS_REQUEST_LIMIT,
+                began + Duration::from_secs(PASS_SECONDS_LIMIT),
+            )
+        });
+        let observed = bounds.clone();
+        forge.on_request = Some(Box::new(move |request| {
+            if request.contains(POLICY) {
+                clock.set(began + Duration::from_secs(PASS_SECONDS_LIMIT - 1));
+            } else if observed.stage.get() == Stage::Schedule && clock.get() == began {
+                clock.set(began + Duration::from_secs(760));
+            }
+            Ok(())
+        }));
+        let pass = (
+            state,
+            Mode::Actions(&own()),
+            Limits {
+                dispatch: Some(0),
+                ..Limits::default()
+            },
+            forge.replay.now,
+        );
+        let report = block(run_within(&forge, &forge, &cfg, pass, &bounds)).unwrap();
+        assert_eq!(report.failures, 0, "{:#?}", report.lines);
+        assert_eq!(report.scan_cursor, None, "{:#?}", report.lines);
+        let line = |prefix: &str| {
+            report
+                .lines
+                .iter()
+                .position(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("missing {prefix}: {:#?}", report.lines))
+        };
+        assert!(line("status:") < line("holds: published"));
+        assert!(
+            line("holds: published")
+                < line("promote awaiting cgwalters-forge/composefs-rs#34: policy missing:")
+        );
+        assert_eq!(
+            bounds.now() - began,
+            Duration::from_secs(PASS_SECONDS_LIMIT - 1)
+        );
+        let early = report
+            .lines
+            .iter()
+            .any(|line| line.contains("2 of 2 runs active"));
+        assert_eq!(early, wip == 2, "{:#?}", report.lines);
+        previous = forge
+            .holds_publication()
+            .unwrap_or_else(|| panic!("no holds published: {:#?}", report.lines));
+        if wip > 2 {
+            let published = holds::parse(&previous).unwrap();
+            let has_hold = published["holds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|hold| hold["item"] == removed);
+            assert_eq!(has_hold, !changed_board, "{published:#?}");
+        }
+        state = scan_only(&report);
+    }
+}
+
 /// A scan that reaches its end clears the cursor it resumed from, so the
 /// next pass scans in order again.
 #[test]
@@ -3720,10 +3824,9 @@ fn replay_idle_board_starts_work() {
         "schedule: claude under pace; would start cgwalters-forge/tracker#446, cgwalters-forge/tracker#459, cgwalters-forge/tracker#533, cgwalters-forge/agent-board#40, cgwalters-forge/agent-board#44, cgwalters-forge/tracker#540",
         "; scan stopped: no WIP slot left; 270 candidate(s) deferred, first deferred cgwalters-forge/agent-board#46",
     ));
-    // No promote section: stage 4b is off. The recording's whole-board read
-    // is an empty board: the Status stage has its own recording.
-    expected.push("promote: off");
+    // The recording's whole-board read is empty. Optional promotion is off.
     expected.push("status: 0 change(s) of 0 item(s) read");
+    expected.push("promote: off");
     assert_eq!(report.lines, expected);
     assert_eq!(report.failures, 0);
     // Each stage's requests, which add up to the pass's, as do the endpoint

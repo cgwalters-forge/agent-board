@@ -63,6 +63,7 @@ pub const PASS_SECONDS_LIMIT: u64 = 15 * 60;
 /// to finish: the writes of either stage, and the whole of a start that
 /// passed its last check in time. Nothing is sent after it.
 pub const FINISH_SECONDS: u64 = 2 * 60;
+
 /// The most `wip` may be.
 pub const WIP_LIMIT: u64 = 100;
 /// The schema of a recorded pass that `--replay` reads.
@@ -3318,6 +3319,8 @@ struct Bounds {
     /// No request is admitted after this, but those [`FINISH_SECONDS`] lets
     /// finish.
     admit_by: Instant,
+    #[cfg(test)]
+    clock: Option<std::rc::Rc<Cell<Instant>>>,
     /// A start passed its last check before `admit_by` and is under way.
     finishing: Cell<bool>,
     /// What reads outside a start leave ([`START_RESERVE`], or none), and
@@ -3396,6 +3399,8 @@ impl Bounds {
             limit: Cell::new(limit),
             left: Cell::new(limit),
             admit_by,
+            #[cfg(test)]
+            clock: None,
             finishing: Cell::new(false),
             reserve: Cell::new(0),
             refused: Cell::new(0),
@@ -3423,6 +3428,14 @@ impl Bounds {
             rest_exhausted: Cell::default(),
             rest_spent: Cell::default(),
         }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.get();
+        }
+        Instant::now()
     }
 
     /// Bounds the pass to `limit` requests in place of the limit it was made
@@ -4066,7 +4079,7 @@ impl<C> Budget<'_, C> {
             bounds.not_sent.set(bounds.not_sent.get() + 1);
             return Err(RateLimited(NOT_SENT.into()).into());
         }
-        let now = Instant::now();
+        let now = bounds.now();
         let late = now > bounds.admit_by;
         let finishing = write || bounds.finishing.get();
         if late && !(finishing && now <= bounds.admit_by + Duration::from_secs(FINISH_SECONDS)) {
@@ -4869,6 +4882,8 @@ pub struct Report {
     /// Previewed starts, never included in confirmed effects or daily totals.
     pub planned_starts: BTreeMap<String, u64>,
     pub lines: Vec<String>,
+    /// Wall-clock diagnostics, separate from decisions and replay comparisons.
+    pub timings: Vec<String>,
     /// The poll's receipt data keyed by its decision line's index in `lines`.
     pub stalled_heads: BTreeMap<usize, Value>,
     pub summary: String,
@@ -5374,6 +5389,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
     (mut state, mode, limits, now): (State, Mode<'_>, Limits, OffsetDateTime),
     bounds: &Bounds,
 ) -> Result<Report> {
+    let began = bounds.now();
     config.check_pace(now)?;
     // Record and replay deliberately start cold. Use the same first position
     // as a live public pass with no saved file, not the sorted private walk.
@@ -5497,6 +5513,7 @@ async fn run_within<C: Rest + Transport + crate::github::GraphQl + Broker>(
         (state, mode, now),
         bounds,
         &caps,
+        began,
     )
     .await;
     report.prepend_lines(lines);
@@ -5583,7 +5600,15 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     (state, mode, now): (State, Mode<'_>, OffsetDateTime),
     bounds: &Bounds,
     caps: &Caps,
+    began: Instant,
 ) -> Report {
+    let mut previous = began;
+    let mut times = Vec::new();
+    let mut mark = |stage| {
+        let at = bounds.now();
+        times.push(format!("{stage}={}ms", (at - previous).as_millis()));
+        previous = at;
+    };
     let (apply, own, name) = match mode {
         Mode::Preview => (false, None, "preview"),
         Mode::Actions(own) => (true, Some(own), "actions"),
@@ -5704,6 +5729,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
             scheduler.report.error("direction", &error);
         }
     }
+    mark("setup");
     // Stage 0: what changed since the last pass, which stage 2 walks,
     // within its share.
     let mut state = state;
@@ -5713,6 +5739,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Some(line) = bounds.share_line() {
         scheduler.line(line);
     }
+    mark("changes");
     // Stage 1: usage from the broker, which this pass's runs pace by, pull
     // requests' included, and the next pass if it cannot read the broker.
     bounds.enter(Stage::Usage);
@@ -5720,6 +5747,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Err(error) = scheduler.reap_overdue(&git_ref) {
         scheduler.report.error("reap", &error);
     }
+    mark("usage");
     // The maintain digest, planned while it is due, which the later stages
     // leave its share for.
     if state.interval_seconds == 0 {
@@ -5744,6 +5772,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     }
     // Without stage 2's state, the incoming one keeps the maintain stage's.
     let kept = scheduler.report.maintain.is_some().then(|| state.clone());
+    mark("maintain");
     // Stage 2: pull request follow-up, today's poll, within its share.
     bounds.enter_keeping(Stage::PullRequests, after_pulls);
     let mut earlier = maintained + scheduler.follow(state, &git_ref, maintained);
@@ -5754,6 +5783,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         let state = (scheduler.report.state).get_or_insert_with(|| kept.unwrap_or_default());
         state.maintain = Some(day);
     }
+    mark("pull-requests");
     // Stage 3: epic plans applied, applies recovered, an epic planned. Its
     // starts take their slots before stage 4's.
     bounds.enter_keeping(Stage::Epics, after_epics);
@@ -5761,6 +5791,7 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
     if let Some(line) = bounds.share_line() {
         scheduler.line(line);
     }
+    mark("epics");
     // Stage 4: choose and start work.
     bounds.enter(Stage::Schedule);
     if let Some(line) = bounds.starved_line() {
@@ -5770,29 +5801,21 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         scheduler.holds_whole = false;
         scheduler.report.error("schedule", &error);
     }
-    // Stage 4a: stalled-head diagnoses, after every primary start.
-    scheduler.diagnose(&git_ref);
+    mark("schedule");
     scheduler.focus_unjudged();
-    scheduler.refresh_pull_links();
-    // Stage 4b: read-only visibility into approved fork PRs, never publication.
-    scheduler.promote();
-    for (operation, counts) in bounds.schedule_rest.borrow().iter() {
-        scheduler.line(format!("schedule REST {operation}: {counts}"));
-    }
     // Stage 5: board Status from the facts read, this pass's starts included.
-    // No start comes after stage 4, so it and the holds spend what is left.
+    // Primary starts are done, so Status and holds can spend the start reserve.
     bounds.reserve.set(0);
     bounds.enter(Stage::Status);
     if let Err(error) = scheduler.status(&git_ref).await {
         scheduler.report.error("status", &error);
     }
+    mark("status");
     for notice in bounds.handoff_notices.borrow().iter() {
         scheduler.line(notice.clone());
     }
     // Stages 3 and 4's holds, unless either failed outright: they would be
     // partial.
-    scheduler.reconcile_living();
-    scheduler.cleanup_history();
     bounds.publication_share.set(config.holds_share());
     bounds.enter(Stage::Holds);
     if scheduler.holds_whole {
@@ -5801,7 +5824,25 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
         let why = "stage 3 or 4 stopped part way, so they would be partial";
         scheduler.line(format!("holds: not published; {why}"));
     }
+    mark("holds");
+    // Optional work gets what is left after both reports. A retry or a
+    // multi-read operation cannot spend the reporting window this way,
+    // even if the scheduler returned before walking any candidates.
+    bounds.enter(Stage::Schedule);
+    scheduler.diagnose(&git_ref);
+    scheduler.refresh_pull_links();
+    mark("diagnosis-and-pull-links");
+    scheduler.promote();
+    mark("promotion");
+    for (operation, counts) in bounds.schedule_rest.borrow().iter() {
+        scheduler.line(format!("schedule REST {operation}: {counts}"));
+    }
+    bounds.enter(Stage::Status);
+    scheduler.reconcile_living();
+    scheduler.cleanup_history();
+    mark("living-status");
     scheduler.session_comparison();
+    mark("session-comparison");
     if !apply {
         scheduler.observe_decision();
     }
@@ -5816,10 +5857,16 @@ async fn stages<C: Rest + Transport + crate::github::GraphQl + Broker>(
             cost::stage(unbudgeted, config, within, caps, scheduler.report);
         }
     }
+    mark("cost");
     scheduler.finish_overlap();
     if let Some(routing) = bounds.routing.borrow_mut().as_mut() {
         report.lines.append(&mut routing.lines);
     }
+    mark("overlap-recovery");
+    times.push(format!("total={}ms", (bounds.now() - began).as_millis()));
+    report
+        .timings
+        .insert(0, format!("timing: {}", times.join(", ")));
     report
 }
 
@@ -7734,8 +7781,11 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
                 reserve + START_REQUESTS
             ));
         }
+        let bounds = self.client.bounds;
+        let discovery = bounds.now();
         let mut candidates = self.candidates(&board, scan);
         self.focus_first(&mut candidates);
+        let discovered = bounds.now();
         // From here on, until stage 4 is done, a read that would leave too
         // little for a start is not sent ([`START_RESERVE`]), with each
         // lease's own reads where its recheck reads them again.
@@ -7743,7 +7793,14 @@ impl<'a, C: Rest + Transport> Scheduler<'a, C> {
         // A due session stands in for many of the item starts below, so it
         // takes its slot first ([`Self::sessions`]).
         let (free, sessions) = self.sessions(&board, &mut slots, free, context);
+        let walk = bounds.now();
         let (free, started) = self.start(&candidates, &board, &mut slots, free, context, scan);
+        self.report.timings.push(format!(
+            "timing: candidate-discovery={}ms, sessions-before-walk={}ms, candidate-walk={}ms",
+            (discovered - discovery).as_millis(),
+            (walk - discovered).as_millis(),
+            (bounds.now() - walk).as_millis(),
+        ));
         self.focus_judged(candidates.len(), free);
         // With a focus, only its children are revisited: a revisit is a
         // triage nothing asked for, so it is never spillover's to spend.

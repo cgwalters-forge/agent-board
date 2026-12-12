@@ -289,7 +289,7 @@ impl<C: Rest + Transport> Effects for Forge<'_, '_, C> {
 }
 
 impl<C: Rest + Transport> Scheduler<'_, C> {
-    /// Stage 4a: [`diagnose`] this pass's stalled-head receipts.
+    /// After reporting: [`diagnose`] this pass's stalled-head receipts.
     pub(super) fn diagnose(&mut self, git_ref: &str) {
         let cap = self.config.pr.stalled_head_diagnoses;
         if cap == 0 {
