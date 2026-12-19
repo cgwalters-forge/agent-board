@@ -578,8 +578,20 @@ mod tests {
 
     /// The Status stage's lines of a pass.
     fn stage(report: &Report) -> Vec<&str> {
-        let lines = report.lines.iter().map(String::as_str);
-        lines.skip_while(|l| !l.starts_with("status")).collect()
+        report
+            .lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| {
+                [
+                    "status",
+                    "refused: status ",
+                    "held by --max-writes: status ",
+                ]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+            })
+            .collect()
     }
 
     /// A preview of the recorded board derives every rule's change and
