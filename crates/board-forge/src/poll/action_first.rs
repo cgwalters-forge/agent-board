@@ -258,6 +258,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
             if !room || !self.discovery_room(0) {
                 next.get_or_insert_with(|| repo.to_ascii_lowercase());
                 outcome.undecided.insert(repo.to_ascii_lowercase());
+                outcome.unreached.insert(repo.to_ascii_lowercase());
                 continue;
             }
             match self.screen(repo) {
@@ -268,6 +269,7 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                     outcome.undecided.insert(repo.to_ascii_lowercase());
                     if crate::pass::budget_spent(&error) {
                         next.get_or_insert_with(|| repo.to_ascii_lowercase());
+                        outcome.unreached.insert(repo.to_ascii_lowercase());
                     } else {
                         outcome.error(repo, &error);
                     }
@@ -297,18 +299,24 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
         // not immediately after its suffix: otherwise it can monopolize
         // every decision share even while discovery finds other ready PRs.
         turns.extend(before);
+        // Repositories a turn took pull requests of, which a later cut
+        // leaves reached.
+        let mut walked = BTreeSet::new();
         for priority in [true, false] {
             for &(repo, turn) in &turns {
                 let Some(open) = listed.get(repo.as_str()) else {
                     continue;
                 };
                 self.count_reviews(repo, outcome);
+                let key = repo.to_ascii_lowercase();
                 if self.cut.is_some() {
-                    outcome.undecided.insert(repo.to_ascii_lowercase());
+                    outcome.undecided.insert(key.clone());
+                    if !walked.contains(&key) {
+                        outcome.unreached.insert(key);
+                    }
                     continue;
                 }
-                let key = repo.to_ascii_lowercase();
-                let open = open
+                let open: Vec<Value> = open
                     .iter()
                     .filter(|p| {
                         p["ready"] == priority
@@ -316,6 +324,11 @@ impl<R: Rest, G: Transport> Pass<'_, R, G> {
                     })
                     .cloned()
                     .collect();
+                // An empty ready turn reaches nothing: auto-merge pull
+                // requests are never ready and wait for the second round.
+                if !open.is_empty() {
+                    walked.insert(key.clone());
+                }
                 if let Err(error) = self.follow_open(repo, open, outcome) {
                     outcome.undecided.insert(repo.to_ascii_lowercase());
                     if crate::pass::budget_spent(&error) {
