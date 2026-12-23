@@ -37,3 +37,12 @@ alone never ends a run. It is then handled as a finished run with no
 conclusion. A younger run costs no extra request, an older one's jobs are read
 once a pass, and a jobs read that fails or does not fit one page leaves the
 run in flight.
+
+GitHub passes reconcile board Status and publish holds before optional
+follow-up: stalled-head diagnoses, pull-link refresh, promotion visibility
+and living-status maintenance. A slow request or retry in optional work
+cannot crowd out either report. The candidate walk and its blocking pull
+request reads keep the ordinary 900-second admission window: cutting the
+walk earlier could leave the holds snapshot stale on every slow pass. The
+`timing:` lines show elapsed time by stage; they do not imply that either
+report is guaranteed to finish.
