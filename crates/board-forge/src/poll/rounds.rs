@@ -266,6 +266,7 @@ impl<'a, R: Rest, G: Transport> Pass<'a, R, G> {
             stopped: false,
             missing_data_run: None,
             reported_run: None,
+            requested_close: false,
             pool: pool.clone(),
             queue: marker.queue.clone(),
             continued: if continuing { round } else { carried.continued },
